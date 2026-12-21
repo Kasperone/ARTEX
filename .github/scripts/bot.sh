@@ -71,7 +71,7 @@ repo_context() {
 
 post_comment() { # $1 = issue or PR number, $2 = markdown text
   { echo "$2"; echo; echo "$FOOTER"; } > /tmp/bot-comment.md
-  if gh issue view "$1" --json pull_request --jq '.pull_request' | grep -q .; then
+  if [ -n "$(gh issue view "$1" --json pull_request --jq '.pull_request' 2>/dev/null || true)" ]; then
     gh pr comment "$1" --body-file /tmp/bot-comment.md
   else
     gh issue comment "$1" --body-file /tmp/bot-comment.md
@@ -112,8 +112,12 @@ apply_labels() { # $1 = issue number, $2 = comma separated label names from the 
 }
 
 already_triaged() { # $1 = issue number
-  gh api "repos/$repo/issues/$1/comments" --jq '.[].body' 2>/dev/null \
-    | grep -q 'automated reply from the repo bot'
+  # Command substitution, not a pipeline into grep -q: under pipefail an early
+  # grep exit sends SIGPIPE upstream and the pipeline's status becomes a race.
+  case "$(gh api "repos/$repo/issues/$1/comments" --jq '.[].body' 2>/dev/null || true)" in
+    *'automated reply from the repo bot'*) return 0 ;;
+  esac
+  return 1
 }
 
 # mention_question reads a comment and prints what it asks the bot. It fails

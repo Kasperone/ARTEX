@@ -1,0 +1,3 @@
+{
+  "setup-worktree-unix": "cp -R AGENTS.md .cursor .cursorignore \"$ROOT_WORKTREE_PATH\" 2>/dev/null || true"
+}

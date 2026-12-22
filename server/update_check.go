@@ -59,14 +59,19 @@ func (u *updateCheck) newerVersion(ctx context.Context, now time.Time, current s
 	return ""
 }
 
-// fetchLatestRelease sends only a generic User-Agent: no cookies, no host or
+// updateCheckUserAgent is sent on every check. It deliberately names neither the
+// product nor its version: the releases API would otherwise learn that ARTEX is
+// installed on this host, and which release, on each check.
+const updateCheckUserAgent = "release-check"
+
+// fetchLatestRelease sends only that generic User-Agent: no cookies, no host or
 // user identifiers.
 func fetchLatestRelease(ctx context.Context) (string, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, updateCheckURL, nil)
 	if err != nil {
 		return "", err
 	}
-	req.Header.Set("User-Agent", "artex-update-check")
+	req.Header.Set("User-Agent", updateCheckUserAgent)
 	req.Header.Set("Accept", "application/vnd.github+json")
 	resp, err := (&http.Client{Timeout: 5 * time.Second}).Do(req)
 	if err != nil {

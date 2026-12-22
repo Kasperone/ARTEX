@@ -64,9 +64,9 @@ of space on tmpfs — different variable, different problem.
   4. **Green first** — `./scripts/verify.sh` passes on the merge branch before
      `main` moves.
 
-  Last audited 2026-12-22 (`f72dd7bb`): only new host `api.line.me` (a
-  notification channel), only new dep `github.com/yuin/goldmark` (local Markdown,
-  no network). Re-verify on every fetch — this does not carry forward.
+  Last audited 2026-12-22 (`9dd02ec6`, 24 commits): no new host, no new dep, no
+  new `exec.Command`/`net.Dial`, invariants unchanged (16 `prove_goal refused`,
+  21 `fail-closed`). Re-verify on every fetch — this does not carry forward.
   Never push to `upstream`, never PR into it.
 - **Never edit `.gitignore`.** It is upstream's. Local-only paths belong in
   `.git/info/exclude` (`.handoff/` already is).

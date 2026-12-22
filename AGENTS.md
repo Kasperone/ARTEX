@@ -5,15 +5,10 @@ This fork is developed with Cursor + Grok Build CLI 2.x only.
 
 ## Startup rule (do this first)
 
-Read `.handoff/<current-branch>.md` if it exists, else `.handoff/main.md`.
-Verify it against reality before trusting it:
-
-```bash
-git branch --show-current && git status --porcelain && git log --oneline -n 3
-```
-
-If the handoff disagrees with git, the handoff is stale — trust git, and fix
-the handoff. To write one, run `/handoff`.
+Read `.handoff/<current-branch>.md` if present, else `.handoff/main.md`, and
+verify it against reality: `git branch --show-current && git status --porcelain
+&& git log --oneline -n 3`. If they disagree, git wins — fix the handoff.
+Write one with `/handoff`.
 
 ## Repo layout
 
@@ -26,47 +21,59 @@ the handoff. To write one, run `/handoff`.
 | `scripts/` | `verify.sh` (CI mirror), `test-*.sh`, backup/rotate helpers |
 | `deploy/`, `Dockerfile*`, `docker-compose*.yml` | packaging and deployment |
 | `sandbox/`, `egress/`, `intercept/`, `traffic/` | isolation and traffic capture |
+| `wire/`, `sourceintel/` | raw-HTTP/WAF tooling, source sinks (analysis only) |
 | `telemetry/`, `llmrec/`, `llmpolicy/` | opt-in OTel export, LLM recording, provider policy |
-| `skills/` | shipped agent skills |
-| `.agents/skills/` | local dev skills for this fork: `/handoff`, `/verify` |
+| `.agents/skills/` | local dev skills: `/handoff`, `/verify` |
 
 ## Build & verify
 
 ```bash
-go build ./cmd/artex                      # backend
-go vet ./...                              # before committing Go
-
-# full gate — CI mirror, several minutes
-mkdir -p /dev/shm/gt && TMPDIR=/dev/shm/gt ./scripts/verify.sh
+go build ./cmd/artex && go vet ./...
+mkdir -p /dev/shm/gt && TMPDIR=/dev/shm/gt ./scripts/verify.sh   # full gate
 ```
 
-`TMPDIR` **must be short**. The `sandbox` tests bind a unix socket under
-`$TMPDIR` and the kernel's `sun_path` limit is 108 bytes; a long path fails
-every case with `bind: invalid argument`. `/dev/shm/gt` is short and tmpfs.
-
-For `go test ./server/` alone, the linker also needs disk — use a disk-backed
-`GOTMPDIR` outside tmpfs, e.g. `GOTMPDIR="$HOME/scratch/gotmp"`. Do not confuse
-the two: `GOTMPDIR` is about build output, `TMPDIR` here is about the socket path.
+`TMPDIR` **must be short**: `sandbox` tests bind a unix socket under it and
+`sun_path` is capped at 108 bytes, so a long path fails with
+`bind: invalid argument`. Separately, `go test ./server/` needs a disk-backed
+`GOTMPDIR` (e.g. `GOTMPDIR="$HOME/scratch/gotmp"`) because the linker runs out
+of space on tmpfs — different variable, different problem.
 
 ## Fork & security rules
 
-- **This fork is independent of upstream.** `origin` is `Kasperone/ARTEX`. The
-  original `BaaRai/ARTEX` is kept as a read-only `upstream` remote for review
-  only — never push to it, never PR into it. To take a change from there:
+- **We track upstream, but audit before every merge.** `origin` is
+  `Kasperone/ARTEX`; `BaaRai/ARTEX` is a read-only `upstream` remote (push URL
+  disabled). We take upstream's work — but **never merge it unreviewed**: a
+  security fix is a perfect cover for a backdoor, and commit messages are not
+  evidence.
 
   ```bash
-  git fetch upstream
-  git log --oneline main..upstream/main    # what they have that we don't
-  git cherry-pick <sha>                    # take only what we want
+  git fetch upstream && git log --oneline main..upstream/main
+  git diff --stat main..upstream/main     # size and shape
   ```
 
-  Review the diff before cherry-picking; we decide case by case what enters
-  our version.
+  Audit the non-test diff (`git diff main..upstream/main -- '*.go' ':!*_test.go'`)
+  for all four, every time:
+
+  1. **New outbound hosts** — operator-configured targets only, never beacons:
+     `… | rg '^\+' | rg -o 'https?://[a-zA-Z0-9._-]+' | sort -u`
+  2. **New deps** (`go.mod`/`go.sum`, each `h1:` hashed) and **new
+     `exec.Command`/`net.Dial`/`os.Getenv`**, `go:linkname`, `unsafe`, `init()`.
+  3. **Removed guards** — deleted `refuse`/`deny`/`fail-closed` lines are the
+     highest-risk change; confirm each is a refactor, not a weakening. The
+     `prove_goal refused` count and `agent/` `fail-closed` sites must not shrink.
+  4. **Green first** — `./scripts/verify.sh` passes on the merge branch before
+     `main` moves.
+
+  Last audited 2026-12-22 (`f72dd7bb`): only new host `api.line.me` (a
+  notification channel), only new dep `github.com/yuin/goldmark` (local Markdown,
+  no network). Re-verify on every fetch — this does not carry forward.
+  Never push to `upstream`, never PR into it.
 - **Never edit `.gitignore`.** It is upstream's. Local-only paths belong in
   `.git/info/exclude` (`.handoff/` already is).
 - **Never `git push` without explicit approval** in the same turn. Committing
   locally is fine when asked; pushing is not.
-- **Keep local work on feature branches.** Leave `main` matching upstream.
+- **Keep local work on feature branches.** `main` carries upstream plus our own
+  commits; land work on a branch and merge it deliberately.
 - **Never read or copy `keys/secret.key`** (or `keys/jwt.key`). `secret.key`
   decrypts every stored LLM key, MCP env and task credential. If a task seems
   to need it, stop and ask.
@@ -80,14 +87,13 @@ the two: `GOTMPDIR` is about build output, `TMPDIR` here is about the socket pat
 - Shell: `shellcheck -S warning` clean. Under `set -o pipefail` never write
   `cmd | grep -q` (SC2337 — the writer's SIGPIPE races the exit status); use
   `[ -n "$(cmd)" ]`. Use `cp -R`, not `cp -r` (SC2336).
-- Commit messages: `type(scope): imperative subject`, body explains *why*.
-- Do not reformat or "tidy" code you were not asked to change.
+- Commit messages: `type(scope): imperative subject`, body explains *why*. Do
+  not reformat or "tidy" code you were not asked to change.
 
 ## Testing traps
 
-- `sandbox` `bind: invalid argument` → TMPDIR too long (see above).
-- `build packaging tests` failing on `packaging requires zip` → `zip` missing.
-- `./dev.sh` collides with the live `artex.service` on :8787/:8788. Stop the
-  service first, or run on other ports.
-- `./scripts/backup.sh` does not work on a native-Postgres install (it shells
-  out to `docker compose exec postgres`).
+- `packaging requires zip` → `zip` is not installed.
+- `./dev.sh` collides with the live `artex.service` on :8787/:8788 — stop the
+  service first, or use other ports.
+- `./scripts/backup.sh` needs Docker (`docker compose exec postgres`); on the
+  native-Postgres install use `scratch/artex-deploy/backup-now.sh` instead.

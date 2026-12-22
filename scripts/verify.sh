@@ -109,14 +109,41 @@ if want_go; then
     done
   }
 
+  # resolve_gofmt prints the gofmt that belongs to the toolchain CI uses, which
+  # is the one go.mod pins (CI sets go-version-file: go.mod). The standalone
+  # gofmt on PATH is NOT version-switched by GOTOOLCHAIN, so on a machine whose
+  # system Go differs from go.mod it formats differently and this step fails
+  # while CI passes -- exactly the drift that broke traffic/wire.go: go 1.27
+  # indents a composite literal opening a call argument one level shallower than
+  # go 1.26, so each version "fixes" the other's correct output.
+  #
+  # Ask the go command for the pinned toolchain's GOROOT instead of trusting
+  # PATH. GOTOOLCHAIN=go<version> makes go resolve (and, if needed, download)
+  # exactly that toolchain; its bin/gofmt then matches CI. Falls back to the
+  # PATH gofmt when go cannot report a GOROOT, so the check still runs.
+  resolve_gofmt() {
+    local goroot
+    if goroot=$(GOTOOLCHAIN="go$want" go env GOROOT 2>/dev/null) \
+      && [ -x "$goroot/bin/gofmt" ]; then
+      printf '%s\n' "$goroot/bin/gofmt"
+      return 0
+    fi
+    command -v gofmt
+  }
+
   check_gofmt() {
-    local out
+    local out gofmt_bin
+    gofmt_bin=$(resolve_gofmt) || {
+      printf 'cannot resolve gofmt for the go.mod toolchain (%s)\n' "$want" >&2
+      return 1
+    }
     # Check the files contributors can still edit, including new untracked
     # files. Batch paths for Git Bash's command-line limit.
     out=$(git ls-files -z --cached --others --exclude-standard -- '*.go' \
-      | existing_go_files | xargs -0 -n 100 gofmt -l --) || return "$?"
+      | existing_go_files | xargs -0 -n 100 "$gofmt_bin" -l --) || return "$?"
     if [ -n "$out" ]; then
       printf 'gofmt required:\n%s\n' "$out"
+      printf '(checked with %s, the toolchain go.mod pins)\n' "$gofmt_bin"
       return 1
     fi
   }

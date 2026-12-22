@@ -1,0 +1,11 @@
+{
+  "version": 1,
+  "hooks": {
+    "preCompact": [
+      {
+        "command": "bash .cursor/hooks/precompact-warn.sh",
+        "timeout": 10
+      }
+    ]
+  }
+}

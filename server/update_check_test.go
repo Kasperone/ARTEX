@@ -3,6 +3,8 @@ package server
 import (
 	"context"
 	"errors"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -74,5 +76,69 @@ func TestVersionLess(t *testing.T) {
 		if got := versionLess(c.a, c.b); got != c.want {
 			t.Errorf("versionLess(%q, %q) = %v, want %v", c.a, c.b, got, c.want)
 		}
+	}
+}
+
+// A slow check must not be able to run twice at once: a caller that arrives
+// while a fetch is in flight waits for it and reads its result, rather than
+// starting a second request to the releases API.
+func TestUpdateCheckConcurrentCallersFetchOnce(t *testing.T) {
+	t0 := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	release := make(chan struct{})
+	started := make(chan struct{}, 1)
+	var calls int
+	var mu sync.Mutex
+	u := &updateCheck{enabled: true, fetch: func(context.Context) (string, error) {
+		mu.Lock()
+		calls++
+		mu.Unlock()
+		select {
+		case started <- struct{}{}:
+		default:
+		}
+		<-release
+		return "v2.3.0", nil
+	}}
+
+	go u.newerVersion(context.Background(), t0, "2.2.0")
+	<-started
+	second := make(chan string, 1)
+	go func() { second <- u.newerVersion(context.Background(), t0, "2.2.0") }()
+	close(release)
+
+	if got := <-second; got != "v2.3.0" {
+		t.Fatalf("second caller got %q, want v2.3.0", got)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if calls != 1 {
+		t.Fatalf("fetch ran %d times for two concurrent callers, want 1", calls)
+	}
+}
+
+// The check's User-Agent must not name the product: the releases API would
+// otherwise learn that ARTEX is installed here, on every check.
+func TestUpdateCheckUserAgentNamesNoProduct(t *testing.T) {
+	if strings.Contains(strings.ToLower(updateCheckUserAgent), "artex") {
+		t.Fatalf("update-check User-Agent %q names the product", updateCheckUserAgent)
+	}
+	for _, leak := range []string{"artex", "BaaRai", "Autumn"} {
+		if strings.Contains(updateCheckUserAgent, leak) {
+			t.Fatalf("update-check User-Agent %q contains %q", updateCheckUserAgent, leak)
+		}
+	}
+}
+
+// Once a check is cached, later callers must not touch the network at all.
+func TestUpdateCheckCachedDoesNotFetch(t *testing.T) {
+	t0 := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	var calls int
+	u := &updateCheck{enabled: true, fetch: countingFetch("v2.3.0", nil, &calls)}
+	u.newerVersion(context.Background(), t0, "2.2.0")
+	for i := 0; i < 5; i++ {
+		u.newerVersion(context.Background(), t0.Add(time.Duration(i)*time.Hour), "2.2.0")
+	}
+	if calls != 1 {
+		t.Fatalf("cached check fetched %d times, want 1", calls)
 	}
 }

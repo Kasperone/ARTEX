@@ -136,6 +136,51 @@ ensure_docker(){
   esac
 }
 
+# docker_repo_uses_distro_suite reports whether FILE is a Docker apt repo left
+# behind by get.docker.com that names a suite belonging to this distro — the
+# damage it does on derivatives such as Kali, where it writes
+# "Suites: kali-rolling" against download.docker.com/linux/debian and leaves every
+# apt update failing.
+#
+# Only the Suites of a stanza whose URI is the Docker Debian repo are inspected: a
+# deb822 .sources file separates stanzas with blank lines, and a one-line .list
+# entry names the suite after the URI. Matching the distro id anywhere in the file
+# instead would delete a perfectly good repo whenever an unrelated line — a
+# comment, or a second stanza for another distro — happens to mention it.
+docker_repo_uses_distro_suite(){
+  local file="$1" distro="$2"
+  if [ -z "$distro" ] || [ ! -f "$file" ]; then return 1; fi
+  grep -qF "download.docker.com/linux/debian" "$file" 2>/dev/null || return 1
+  awk -v d="$distro" '
+    # A suite names this distro when it is the id or a codename under it
+    # (kali-rolling for kali): the only way the distro leaks into a Debian repo.
+    function names_distro(s,   n, a, i) {
+      n = split(s, a, /[ \t]+/)
+      for (i = 1; i <= n; i++) if (a[i] == d || index(a[i], d "-") == 1) return 1
+      return 0
+    }
+    function flush() {
+      if (uri ~ /download\.docker\.com\/linux\/debian/ && suites != "" && names_distro(suites)) bad = 1
+      uri = ""; suites = ""
+    }
+    /^[ \t]*$/            { flush(); next }
+    /^[ \t]*#/            { next }
+    tolower($1) == "uris:"   { sub(/^[^:]*:[ \t]*/, ""); uri = $0; next }
+    tolower($1) == "suites:" { sub(/^[^:]*:[ \t]*/, ""); suites = $0; next }
+    $1 == "deb" || $1 == "deb-src" {
+      # One-line .list: deb [opts] URI suite [components...]
+      u = ""; s = ""
+      for (i = 2; i <= NF; i++) {
+        if ($i ~ /^\[/) { while (i <= NF && $i !~ /\]/) i++; continue }
+        if ($i ~ /^[A-Za-z]+:\/\//) { u = $i; s = $(i + 1); break }
+      }
+      if (u ~ /download\.docker\.com\/linux\/debian/ && s != "" && names_distro(s)) bad = 1
+      next
+    }
+    END { flush(); exit bad ? 0 : 1 }
+  ' "$file" 2>/dev/null
+}
+
 # install_docker_linux uses get.docker.com only on the distros it supports. That
 # script keys its repo URL off /etc/os-release ID + codename, so on derivatives
 # such as Kali it writes a repo for a nonexistent release (debian kali-rolling)
@@ -155,14 +200,9 @@ install_docker_linux(){
     || die "automatic Docker install is not supported on '${id:-unknown}'; please install docker + the compose plugin yourself and retry"
   info "'${id:-unknown}' (like: ${id_like:-n/a}) is not supported by get.docker.com; installing from the distro's apt repos"
   # Drop a broken repo left by an earlier get.docker.com run (it fails every apt update).
-  # Match the URI and the distro id anywhere in the file: in a one-line .list entry
-  # they share a line, but in a deb822 .sources file the URIs and Suites fields are
-  # on separate lines. -w keeps "kali" matching inside "kali-rolling".
   local f
   for f in /etc/apt/sources.list.d/docker.list /etc/apt/sources.list.d/docker.sources; do
-    if [ -n "$id" ] && [ -f "$f" ] \
-      && grep -qF "download.docker.com/linux/debian" "$f" 2>/dev/null \
-      && grep -qwF "$id" "$f" 2>/dev/null; then
+    if docker_repo_uses_distro_suite "$f" "$id"; then
       warn "removing broken Docker repo $f"
       sudo rm -f "$f"
     fi
@@ -172,13 +212,15 @@ install_docker_linux(){
   # The compose v2 package name varies across Debian derivatives; take the first that exists.
   local p
   for p in docker-compose-plugin docker-compose-v2 docker-compose; do
-    if apt-cache madison "$p" 2>/dev/null | grep -q .; then
+    # Command substitution, not a pipeline into grep/read: under pipefail an
+    # early-exiting reader makes the writer's SIGPIPE decide the exit status.
+    if [ -n "$(apt-cache madison "$p" 2>/dev/null || true)" ]; then
       sudo apt-get install -y "$p" && break
     fi
   done
   # docker.io only suggests buildx on some releases, and the image build needs it.
   for p in docker-buildx-plugin docker-buildx; do
-    if apt-cache madison "$p" 2>/dev/null | grep -q .; then
+    if [ -n "$(apt-cache madison "$p" 2>/dev/null || true)" ]; then
       sudo apt-get install -y "$p" && break
     fi
   done
@@ -274,7 +316,7 @@ resolve_docker_sock(){
   if [ ! -r "$sock" ] || [ ! -w "$sock" ]; then
     die "the Docker API socket $sock is not readable and writable by $(id -un); add that user to the engine's group or run a rootless engine"
   fi
-  if find -L "$sock" -maxdepth 0 -perm -0002 2>/dev/null | grep -q .; then
+  if [ -n "$(find -L "$sock" -maxdepth 0 -perm -0002 2>/dev/null || true)" ]; then
     die "the Docker API socket $sock is world-writable; run 'chmod o-w $sock' and rerun"
   fi
   DOCKER_SOCK_RESOLVED="$mount"
@@ -395,7 +437,7 @@ JSON
   if command -v npm >/dev/null 2>&1; then
     info "building frontend static assets..."
     ( cd web && npm ci --ignore-scripts && npm run build:static )
-    rm -rf server/webui/dist && mkdir -p server/webui && cp -r web/out server/webui/dist
+    rm -rf server/webui/dist && mkdir -p server/webui && cp -R web/out server/webui/dist
     info "compiling embedded single binary..."
     CGO_ENABLED=0 go build -tags embedui -trimpath -ldflags "${LDFLAGS}" -o artex ./cmd/artex
   else

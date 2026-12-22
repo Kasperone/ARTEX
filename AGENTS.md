@@ -28,6 +28,7 @@ the handoff. To write one, run `/handoff`.
 | `sandbox/`, `egress/`, `intercept/`, `traffic/` | isolation and traffic capture |
 | `telemetry/`, `llmrec/`, `llmpolicy/` | opt-in OTel export, LLM recording, provider policy |
 | `skills/` | shipped agent skills |
+| `.agents/skills/` | local dev skills for this fork: `/handoff`, `/verify` |
 
 ## Build & verify
 
@@ -49,6 +50,18 @@ the two: `GOTMPDIR` is about build output, `TMPDIR` here is about the socket pat
 
 ## Fork & security rules
 
+- **This fork is independent of upstream.** `origin` is `Kasperone/ARTEX`. The
+  original `BaaRai/ARTEX` is kept as a read-only `upstream` remote for review
+  only — never push to it, never PR into it. To take a change from there:
+
+  ```bash
+  git fetch upstream
+  git log --oneline main..upstream/main    # what they have that we don't
+  git cherry-pick <sha>                    # take only what we want
+  ```
+
+  Review the diff before cherry-picking; we decide case by case what enters
+  our version.
 - **Never edit `.gitignore`.** It is upstream's. Local-only paths belong in
   `.git/info/exclude` (`.handoff/` already is).
 - **Never `git push` without explicit approval** in the same turn. Committing

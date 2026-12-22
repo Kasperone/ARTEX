@@ -1,0 +1,15 @@
+# Cursor IDE indexing exclusions (IDE-only; not used by Grok CLI).
+# These are local artifacts, not source. Keep them out of the index and out of
+# any @-mention context so the IDE never reads credentials or bulky data.
+
+# Runtime data: traffic captures, task files, transcripts, noa archives
+data/
+
+# Private keys (secret.key decrypts every stored credential)
+keys/
+
+# Built binary at the repo root (87 MB); rebuild with `go build ./cmd/artex`
+/artex
+
+# Session handoffs: local notes, not source
+.handoff/

@@ -1,0 +1,52 @@
+---
+description: Shell script conventions, shellcheck 0.12 compliance.
+globs: ["**/*.sh"]
+alwaysApply: false
+---
+
+# Shell script conventions
+
+Every script must pass the repo's CI gate:
+
+```bash
+shellcheck -S warning <file>
+```
+
+The scripts all run under `set -euo pipefail`. Two shellcheck 0.12 findings
+bite specifically because of `pipefail`:
+
+## SC2337 — never `cmd | grep -q` under pipefail
+
+`grep -q` exits at the first match, the writer takes SIGPIPE, and with
+`pipefail` the pipeline's status becomes a race: the check can report "absent"
+when the thing exists.
+
+```sh
+# WRONG
+if apt-cache madison "$p" | grep -q .; then
+# RIGHT — command substitution has no writer to signal
+if [ -n "$(apt-cache madison "$p" 2>/dev/null || true)" ]; then
+```
+
+For a substring test, use a `case`:
+
+```sh
+case "$body" in
+  *'automated reply from the repo bot'*) return 0 ;;
+esac
+return 1
+```
+
+## SC2336 — `cp -R`, not `cp -r`
+
+`cp -r` behaviour is implementation-defined; `cp -R` is portable.
+
+## Other house rules
+
+- Quote every expansion: `"$1"`, `"${arr[@]}"`.
+- `local` in every function; declare and assign separately when `$?` matters.
+- Prefer `[ ]` with quoted operands; `[[ ]]` only where bash is guaranteed
+  (the `#!/usr/bin/env bash` scripts, not the `#!/bin/sh` ones).
+- Every new `scripts/test-*.sh` must be registered in both `scripts/verify.sh`
+  and the CI shellcheck line in `.github/workflows/ci.yml`.
+- Make test scripts executable (`chmod 755`) like their siblings.

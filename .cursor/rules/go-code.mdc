@@ -1,0 +1,35 @@
+---
+description: Go build, vet and test conventions for this repo.
+globs: ["**/*.go"]
+alwaysApply: false
+---
+
+# Go code conventions
+
+## Before committing
+
+```bash
+gofmt -l .          # must print nothing
+go vet ./...        # must be clean
+go build ./cmd/artex
+```
+
+## Testing
+
+- Table-driven tests; name the failure with the input that broke it.
+- Sentinel errors (`var ErrX = errors.New(...)`) over string matching.
+- `go test ./server/` needs a **disk-backed** `GOTMPDIR`, because the linker
+  runs out of space on tmpfs:
+  `GOTMPDIR="$HOME/scratch/gotmp" go test ./server/`
+- `go test ./sandbox/` needs a **short** `TMPDIR`, because it binds a unix
+  socket under it and `sun_path` is capped at 108 bytes:
+  `TMPDIR=/dev/shm/gt go test ./sandbox/`
+
+`GOTMPDIR` (build output, needs disk) and `TMPDIR` (socket path, needs to be
+short) are different problems — do not conflate them.
+
+## Style
+
+- Do not reformat code you were not asked to change.
+- Comments explain *why*, not what the next line does.
+- Prefer an explicit error return over a panic outside `main`.
